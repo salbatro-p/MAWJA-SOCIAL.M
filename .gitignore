@@ -1,0 +1,47 @@
+# Android and JVM outputs
+**/build/
+.gradle/
+.externalNativeBuild/
+.cxx/
+captures/
+*.class
+*.dex
+*.ap_
+*.aab
+*.apk
+*.idsig
+*.aar
+*.jar
+
+# Local configuration and signing material
+local.properties
+keystore.properties
+.env
+.env.*
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+*.mobileprovision
+google-services.json
+
+# Personal data, account transfers and developer devices
+*.mwa
+*.db
+*.db-*
+*.sqlite*
+*.log
+*.hprof
+*.avd/
+adbkey*
+device-data/
+
+# Editors and OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+*~
