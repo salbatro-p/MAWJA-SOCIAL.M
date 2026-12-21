@@ -1,0 +1,17 @@
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): true
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v4 scheme (APK Signature Scheme v4): false
+Verified for SourceStamp: false
+Number of signers: 1
+Signer #1 certificate DN: CN=Mawja Local Test
+Signer #1 certificate SHA-256 digest: 5fd49fa6f313dd65c30651244855b684f6f3814ac3cfc36b14d89dd47ecc0526
+Signer #1 certificate SHA-1 digest: 6fcd57e31820491c4b5fcf63e6adb206d62b507c
+Signer #1 certificate MD5 digest: afd912e98bcf2335ea83a592d84060d8
+Signer #1 key algorithm: RSA
+Signer #1 key size (bits): 3072
+Signer #1 public key SHA-256 digest: c5127adcca5974d4f7f8d6cefd8bc0a4856f4e777a0e7f5bc6d8cd978fa53813
+Signer #1 public key SHA-1 digest: 272940134ba0ae3869dc1a16af36c0581373b2a5
+Signer #1 public key MD5 digest: 3a24b554990c10ee7a0eeb2ca1ad6763

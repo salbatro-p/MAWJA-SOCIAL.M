@@ -1,0 +1,10 @@
+<resources>
+    <style name="Mawja" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowBackground">#081721</item>
+        <item name="android:statusBarColor">#081721</item>
+        <item name="android:navigationBarColor">#081721</item>
+        <item name="android:colorAccent">#66E7C5</item>
+        <item name="android:colorControlActivated">#66E7C5</item>
+    </style>
+</resources>

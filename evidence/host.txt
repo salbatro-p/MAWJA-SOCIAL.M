@@ -1,0 +1,6 @@
+Envelope: UTF-8, nonce, expiry, wrong key, tampering with recomputed CRC passed
+Bridge: all 6144 two-of-three reconstructions passed, duplicates and mixed sets rejected
+RS: 1000 randomized blocks with up to 8 bad bytes passed
+LAN: no private interface, socket test skipped
+16-FSK: clean 4/4, simulated noise + two echoes + sampling drift 24/24
+Noise-only recording: no frame accepted

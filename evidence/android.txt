@@ -1,0 +1,4 @@
+Android AES-GCM + bridge recovery PASS
+Android offline PCM round trip PASS
+Android TCP single-emulator private-interface transfer and ACK PASS
+Signed APK reinstall, private mailbox with recovered plaintext on emulator PASS
