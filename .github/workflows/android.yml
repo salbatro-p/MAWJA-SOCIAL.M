@@ -1,0 +1,57 @@
+name: Mawja Android
+
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: "Select a build check or recover the original packages"
+        required: true
+        default: verify
+        type: choice
+        options:
+          - verify
+          - originals
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the selected revision
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Select JDK 21 and check Android tools
+        if: inputs.task == 'verify'
+        shell: bash
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+          if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/aapt2" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+          fi
+
+      - name: Test the current code and build both APKs
+        if: inputs.task == 'verify'
+        run: make verify
+
+      - name: Restore original APKs and source ZIPs
+        if: inputs.task == 'originals'
+        run: |
+          make original
+          (cd build/originals && sha256sum -c ../../releases/SHA256SUMS)
+          cp releases/SHA256SUMS build/originals/
+
+      - name: Attach original test packages to this run
+        if: inputs.task == 'originals'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mawja-originals
+          path: build/originals/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
