@@ -24,6 +24,15 @@ make verify
 
 The scripts also accept `BUILD_TOOLS` and `ANDROID_JAR` for custom SDK paths. The first run contacts Maven Central. See [dependency pins](../third_party/README.md) for offline caching. No account, service credentials or public message delivery are needed for the tests.
 
+## Optional GitHub run
+
+The [Mawja Android workflow](../.github/workflows/android.yml) is manual. It has read access to repository contents and does not run on a push or pull request. Runs consume the account's GitHub Actions allowance. Use local commands if you want to avoid that usage.
+
+Open [Actions](https://github.com/salbatro-p/MAWJA-SOCIAL.M/actions/workflows/android.yml), choose **Run workflow** on the trusted `main` branch and select one task.
+
+- `verify` runs the repository checks, JVM tests, application build, probe compilation and lab build. It uploads no APK or signing key.
+- `originals` reconstructs and verifies the four original files, then attaches them and their checksums as `mawja-originals` for one day. This is a workflow artifact inside the private project. It does not publish a GitHub Release.
+
 ## Choose the right output
 
 | Target | File | Use |

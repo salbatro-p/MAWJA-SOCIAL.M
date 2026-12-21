@@ -2,6 +2,8 @@
 
 [Home](../README.md) · [Checksums](SHA256SUMS) · [Build from source](../docs/BUILD.md)
 
+من الهاتف يمكنك اختيار `originals` في [تشغيل GitHub اليدوي](https://github.com/salbatro-p/MAWJA-SOCIAL.M/actions/workflows/android.yml). راجع [طريقة التنزيل](../README.md) لاستهلاك الحصة وفترة الاحتفاظ.
+
 لاسترجاع ملفات التسليم الأربعة كما هي، شغّل الأوامر التالية من جذر المشروع على Linux أو WSL. ستجد ملف التثبيت الأحدث باسم `build/originals/Mawja-2.0.apk`. تحتاج العملية الأولى إلى مكتبة WebRTC من Maven Central أو نسخة مطابقة في ذاكرة التخزين المحلية.
 
 ```bash
