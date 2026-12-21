@@ -45,3 +45,8 @@ device-data/
 .DS_Store
 Thumbs.db
 *~
+
+# Verified dependency downloads and Python caches
+*.aar.??????
+__pycache__/
+*.pyc

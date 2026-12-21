@@ -1,6 +1,6 @@
 #!/bin/bash
-set -eu
-cd "$(dirname "$0")"
+set -euo pipefail
+cd "$(dirname "$0")/.."
 : "${ANDROID_HOME:?}"
 bt=${BUILD_TOOLS:-"$ANDROID_HOME/build-tools/35.0.0"}
 jar=${ANDROID_JAR:-"$ANDROID_HOME/platforms/android-35/android.jar"}

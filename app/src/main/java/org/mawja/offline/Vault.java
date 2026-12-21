@@ -45,6 +45,15 @@ final class Vault {
         if(!prefs.edit().putString("key",Base64.getEncoder().encodeToString(r)).commit())throw new IllegalStateException();
         code=k;
     }
+    synchronized String protect(String value)throws Exception {
+        Cipher c=Cipher.getInstance("AES/GCM/NoPadding");c.init(Cipher.ENCRYPT_MODE,wrappingKey);c.updateAAD(Identity.bytes("profile-v2"));
+        return Identity.b64(c.getIV())+"."+Identity.b64(c.doFinal(Identity.bytes(value)));
+    }
+    synchronized String restore(String wrapped)throws Exception {
+        String[] p=wrapped.split("[.]");Cipher c=Cipher.getInstance("AES/GCM/NoPadding");
+        c.init(Cipher.DECRYPT_MODE,wrappingKey,new GCMParameterSpec(128,Identity.dec(p[0])));c.updateAAD(Identity.bytes("profile-v2"));
+        return Identity.str(c.doFinal(Identity.dec(p[1])));
+    }
     synchronized String code(){return code;}
     private void save(){
         if(!prefs.edit().putString("frames",String.join(" ",frames)).putString("pending",String.join(" ",pending)).commit())throw new IllegalStateException();

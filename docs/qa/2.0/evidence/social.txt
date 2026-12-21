@@ -1,0 +1,8 @@
+build/json.jar: OK
+Note: app/src/main/java/org/mawja/offline/Relay.java uses or overrides a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+PASS registration, device key reload, Arabic normalization, signature, expiry, invalid profile rejection
+PASS identity recovery, wrong recovery key and tampered archive rejection
+PASS emulated temporary directory, duplicate names separated by key, deduplication, stale filtering
+PASS encrypted invitation, approval, message round trip, nonce variation, wrong recipient, tampering and stale rejection
+PASS 64 simulated signaling payloads under transport cap. No public messages sent.

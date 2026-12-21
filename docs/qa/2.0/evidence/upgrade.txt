@@ -1,0 +1,7 @@
+PASS previous sealed test ID B10868CA retained
+PASS account persisted on signed upgrade
+PASS imported signed card found, request button shown
+PASS single navigation bar after share intent
+PASS same signing certificate as previous APK
+PASS native libraries packaged for arm64, armv7, x86_64 and x86
+PASS archive integrity

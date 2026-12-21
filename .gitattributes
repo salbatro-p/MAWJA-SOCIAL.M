@@ -1,0 +1,7 @@
+* text=auto eol=lf
+*.ttf binary
+*.bin binary
+*.apk binary
+# Keep the bundled licence byte-for-byte identical to the file in the signed package.
+app/src/main/assets/OFL.txt -text -diff
+*.zip binary

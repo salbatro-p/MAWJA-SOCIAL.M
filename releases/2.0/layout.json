@@ -1,0 +1,25 @@
+{
+  "source_aar_offset": 288934,
+  "apk_members": [
+    {
+      "offset": 509908,
+      "member": "jni/armeabi-v7a/libjingle_peerconnection_so.so",
+      "length": 4181709
+    },
+    {
+      "offset": 509982,
+      "member": "jni/arm64-v8a/libjingle_peerconnection_so.so",
+      "length": 5930382
+    },
+    {
+      "offset": 510053,
+      "member": "jni/x86_64/libjingle_peerconnection_so.so",
+      "length": 6980136
+    },
+    {
+      "offset": 510121,
+      "member": "jni/x86/libjingle_peerconnection_so.so",
+      "length": 5608400
+    }
+  ]
+}

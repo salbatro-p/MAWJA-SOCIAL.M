@@ -1,0 +1,11 @@
+--------- beginning of main
+--------- beginning of system
+12-20 12:46:12.629  3461  3477 I MawjaLab: PASS profile and chat encrypted storage reload
+12-20 12:46:13.668  3461  3477 I MawjaLab: PASS signed identity, encrypted social message over private TCP on one emulator
+12-20 12:46:14.500  3461  3461 I MawjaLab: FAIL Peer 0
+12-20 12:46:20.293  3461  3461 I MawjaLab: PASS offer encrypted signaling 1471 bytes
+12-20 12:46:20.878  3461  3461 I MawjaLab: PASS answer encrypted signaling 1461 bytes
+12-20 12:46:21.302  3461  3461 I MawjaLab: Peer 1 CONNECTED
+12-20 12:46:21.740  3461  3461 I MawjaLab: Peer 0 CONNECTED
+12-20 12:46:21.845  3461  3461 I MawjaLab: PASS both WebRTC audio peers connected (emulator only)
+12-20 12:46:25.136  3461  3461 I MawjaLab: PASS mute and dispose

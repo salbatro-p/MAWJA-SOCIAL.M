@@ -5,439 +5,697 @@ import android.content.*;
 import android.content.pm.PackageManager;
 import android.graphics.*;
 import android.graphics.drawable.*;
+import android.media.AudioManager;
 import android.os.*;
 import android.text.*;
 import android.view.*;
-import android.view.inputmethod.InputMethodManager;
+import android.view.inputmethod.*;
 import android.widget.*;
+import org.json.*;
 import java.net.*;
-import java.nio.charset.StandardCharsets;
-import java.util.List;
-import java.util.Locale;
+import java.util.*;
+import java.util.concurrent.*;
+import java.text.SimpleDateFormat;
 
-public class MainActivity extends Activity {
-    static final int BG=0xff081721, PANEL=0xff102735, WELL=0xff0b1f2c, MUTED=0xffadbfcb,FG=0xfff0f8fa,
-        MINT=0xff6ae9c4, LINE=0xff254553,INK=0xff08251f, SUN=0xffffcc83,BLUE=0xff83bffe;
-    static final String[] ROUTES={"جسر","نغمات","Wi-Fi"};
-    static final int BRIDGE=0,AUDIO=1,WIFI=2,SEND=0,RECEIVE=1,BOX=2;
-    int tab=SEND,route=BRIDGE;
-    String draft="",incoming="",ip="",notice="";
-    String lastText="",lastRoom="";
-    byte[] lastPacket;
-    byte[] resend;
-    Vault vault;
-    LinearLayout root;
-    ScrollView scroll;
-    TextView status;
-    volatile Job job;
-    boolean ready=false;
-    int px(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
-    @Override public void onCreate(Bundle state){
-        super.onCreate(state);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        root=column();root.setBackgroundColor(BG);
-        root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
-        if(Build.VERSION.SDK_INT>=35)root.setOnApplyWindowInsetsListener((v,i)->{
-            android.graphics.Insets b=i.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout()|WindowInsets.Type.ime());
-            v.setPadding(b.left,b.top,b.right,b.bottom);return i;});
-        setContentView(root);
-        TextView info=label("تجهيز المفتاح المحلي…",16,MINT,true);
-        info.setGravity(Gravity.CENTER);root.addView(info,fill());
-        new Thread(()->{
-            try{
-                Vault v=new Vault(getApplicationContext());
-                runOnUiThread(()->{
-                    if(isFinishing()||isDestroyed())return;
-                    vault=v;ready=true;
-                    if(Intent.ACTION_SEND.equals(getIntent().getAction())){
-                        String text=getIntent().getStringExtra(Intent.EXTRA_TEXT);
-                        if(text!=null&&text.length()<14001){incoming=text;tab=RECEIVE;}
-                    }
-                    render();
-                });
-            }catch(Exception e){runOnUiThread(()->info.setText("تعذّر فتح مخزن مفاتيح أندرويد. أعد فتح التطبيق بعد فتح قفل الهاتف."));}
-        }).start();
+public final class MainActivity extends RadioActivity {
+    static final int START=0,HOME=1,SEARCH=2,FRIENDS=3,PROFILE=4,TOOLS=5,CHAT=6,CALL=7,EDIT=8;
+    static final int HOT=0xffff9b98,GOLD=0xffffce86;
+    final Handler ui=new Handler(Looper.getMainLooper());
+    final ExecutorService pool=Executors.newFixedThreadPool(3);
+    final Map<String,Identity.Card> results=new LinkedHashMap<>();
+    final Map<String,InetAddress> nearby=new ConcurrentHashMap<>();
+    final Map<String,String> drafts=new HashMap<>();
+    final Relay relay=new Relay(new Relay.PublicEndpoint());
+    int page=START,avatar=0;
+    String pendingCard="",username="",nickname="",query="",searchInfo="",alert="",info="",callText="",callId="",offer="";
+    Typeface normal,heavy;Book book;LinearLayout body,matches,conversation;
+    EditText chatInput;TextView feedback,number;Book.User target;
+    Beacon beacon;
+    boolean active,searching,busy,polling,netFail,sending,muted,loud,ringing,joined,allowAudio;
+    long lastPoll=0,connectedTime;
+    int failures;
+    Voice voice;
+    AudioManager audio;
+    int previousAudio;boolean previousSpeaker,changedAudio;
+    @Override public void onCreate(Bundle b){
+        normal=Typeface.createFromAsset(getAssets(),"IBMPlexSansArabic-Medium.ttf");
+        heavy=Typeface.createFromAsset(getAssets(),"IBMPlexSansArabic-Bold.ttf");
+        super.onCreate(b);audio=(AudioManager)getSystemService(AUDIO_SERVICE);
     }
-    @Override protected void onNewIntent(Intent intent){
-        super.onNewIntent(intent);setIntent(intent);
-        if(!ready||!Intent.ACTION_SEND.equals(intent.getAction()))return;
-        String text=intent.getStringExtra(Intent.EXTRA_TEXT);
-        if(text==null||text.length()>14000||job!=null)return;
-        incoming=text;tab=RECEIVE;route=BRIDGE;resend=null;notice="";render();
+    @Override void setup(Vault v)throws Exception{
+        book=new Book(getApplicationContext(),v);
+        if(book.me!=null)page=HOME;
     }
-    @Override public void onStop(){super.onStop();if(job!=null)cancel();}
+    @Override void sharedReceived(){
+        if(page==CALL)return;
+        if(incoming.startsWith("MWC2.")){
+            pendingCard=incoming.trim();incoming="";
+            if(book.me!=null){query=pendingCard;pendingCard="";page=SEARCH;}
+            return;
+        }
+        page=TOOLS;
+    }
+    @Override protected void onStart(){super.onStart();active=true;if(ready)connect();}
+    @Override public void onStop(){
+        active=false;ui.removeCallbacks(sync);
+        if(page==CALL&&!isChangingConfigurations())hang("توقفت المكالمة عند مغادرة التطبيق.",true);
+        stopLocal();super.onStop();
+    }
+    @Override protected void onDestroy(){ui.removeCallbacksAndMessages(null);pool.shutdown();super.onDestroy();}
     @Override public void onBackPressed(){
         if(job!=null){cancel();return;}
-        if(tab!=SEND||resend!=null){resend=null;go(SEND);return;}
-        super.onBackPressed();
+        if(page==CALL){hang("انتهت المكالمة.",true);return;}
+        if(page==TOOLS&&resend!=null){resend=null;render();return;}
+        if(page==START||page==HOME){finish();return;}
+        nav(page==CHAT?FRIENDS:page==EDIT?PROFILE:book.me==null?START:HOME);
     }
-    LinearLayout column(){LinearLayout x=new LinearLayout(this);x.setOrientation(LinearLayout.VERTICAL);return x;}
-    LinearLayout row(){LinearLayout x=new LinearLayout(this);x.setGravity(Gravity.CENTER_VERTICAL);return x;}
-    LinearLayout.LayoutParams fill(){return new LinearLayout.LayoutParams(-1,-2);}
-    LinearLayout.LayoutParams share(int h){return new LinearLayout.LayoutParams(0,h<0?h:px(h),1);}
-    void add(LinearLayout p,View v,int margin){
-        LinearLayout.LayoutParams lp=fill();lp.topMargin=px(margin);p.addView(v,lp);
+    @Override void radioHome(){if(job==null)nav(book.me==null?START:HOME);}
+    @Override TextView label(String s,int sp,int col,boolean bold){
+        TextView t=super.label(s,sp,col,bold);t.setTypeface(bold?heavy:normal);t.setIncludeFontPadding(false);t.setLineSpacing(px(1),1.04f);return t;
     }
-    GradientDrawable shape(int bg,int rad,int stroke){
-        GradientDrawable d=new GradientDrawable();d.setCornerRadius(px(rad));d.setColor(bg);
-        if(stroke!=0)d.setStroke(px(1),stroke);return d;
+    @Override TextView primary(String title,Runnable r){
+        TextView t=button(title,MINT,0xff042b2b,r);
+        GradientDrawable g=shape(MINT,15,0);g.setColors(new int[]{0xff64d4f6,0xff74f3ce});g.setOrientation(GradientDrawable.Orientation.LEFT_RIGHT);
+        t.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(0x55ffffff),g,null));
+        t.setMinHeight(px(51));t.setTextSize(16);return t;
     }
-    TextView label(String s,int sp,int color,boolean bold){
-        TextView v=new TextView(this);v.setText(s);v.setTextSize(sp);v.setTextColor(color);v.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
-        v.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG_RTL);
-        v.setTypeface(Typeface.create("sans-serif",bold?Typeface.BOLD:Typeface.NORMAL));
-        v.setLineSpacing(px(1),1f);v.setIncludeFontPadding(true);return v;
-    }
-    TextView button(String s,int bg,int fg,Runnable action){
-        TextView v=label(s,15,fg,true);v.setGravity(Gravity.CENTER);v.setMinHeight(px(48));
-        v.setPadding(px(8),px(4),px(8),px(4));v.setFocusable(true);
-        v.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(0x4466e7c5),shape(bg,14,0),shape(-1,14,0)));
-        v.setOnClickListener(a->action.run());return v;
-    }
-    TextView primary(String s,Runnable a){return button(s,MINT,INK,a);}
-    TextView soft(String s,Runnable a){return button(s,PANEL,MINT,a);}
-    LinearLayout card(){
-        LinearLayout p=column();p.setBackground(shape(PANEL,21,LINE));p.setPadding(px(16),px(13),px(16),px(15));return p;
-    }
-    EditText field(String hint,String val,boolean latin,int min,java.util.function.Consumer<String> f){
-        EditText e=new EditText(this);
-        e.setTextSize(16);e.setTextColor(FG);e.setHintTextColor(0xff85a1b0);e.setHint(hint);e.setText(val);
-        e.setMinLines(min);e.setMaxLines(min+2);e.setGravity(Gravity.TOP|Gravity.START);
-        e.setBackground(shape(WELL,13,LINE));e.setPadding(px(12),px(11),px(12),px(11));
-        e.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS|InputType.TYPE_TEXT_FLAG_MULTI_LINE);
-        e.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
-        e.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
-        e.setFilters(new InputFilter[]{new InputFilter.LengthFilter(14000)});
-        if(latin){e.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);e.setTextDirection(View.TEXT_DIRECTION_LTR);e.setTypeface(Typeface.MONOSPACE);e.setTextSize(14);}
-        else e.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG_RTL);
-        e.addTextChangedListener(new TextWatcher(){
-            public void beforeTextChanged(CharSequence s,int a,int b,int c){}
-            public void onTextChanged(CharSequence s,int a,int b,int c){f.accept(s.toString());}
-            public void afterTextChanged(Editable e){}
-        });
+    @Override EditText field(String h,String v,boolean latin,int n,java.util.function.Consumer<String> f){
+        EditText e=super.field(h,v,latin,n,f);e.setTypeface(normal);e.setMinHeight(px(51));e.setTextSize(16);
+        if(n==1){e.setSingleLine(true);e.setImeOptions(EditorInfo.IME_ACTION_DONE|EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);}
+        e.setOnFocusChangeListener((a,on)->a.setBackground(shape(WELL,14,on?MINT:LINE)));
         return e;
     }
-    void toast(String t){Toast.makeText(this,t,Toast.LENGTH_LONG).show();}
-    void hideKeyboard(){((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(root.getWindowToken(),0);}
-    void go(int t){tab=t;notice="";if(t!=SEND)resend=null;render();}
-    void render(){
-        if(!ready||isFinishing()||isDestroyed())return;
-        hideKeyboard();root.removeAllViews();
-        LinearLayout header=row();header.setPadding(px(18),px(13),px(18),px(11));
-        ImageView logo=new ImageView(this);logo.setImageResource(R.drawable.mark);header.addView(logo,px(41),px(41));
-        TextView title=label("موجة",25,FG,true);title.setPadding(px(8),0,px(10),0);header.addView(title,share(-2));
-        TextView k=soft("مفتاح الغرفة  ‹",this::keys);k.setTextSize(14);header.addView(k,px(121),px(45));
-        root.addView(header,fill());
-        if(job!=null){k.setEnabled(false);k.setAlpha(.5f);}
-        LinearLayout tabs=row();tabs.setPadding(px(18),0,px(18),0);
-        String[] names={"إرسال","استقبال","الصندوق"};
-        for(int i=0;i<3;i++){
-            final int z=i;TextView t=button(names[i],i==tab?0xff183740:BG,i==tab?MINT:MUTED,()->go(z));
-            t.setEnabled(job==null);tabs.addView(t,share(45));
-        }
-        root.addView(tabs,fill());
-        scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setVerticalScrollBarEnabled(false);
+    void nav(int p){page=p;alert="";info="";notice="";if(p==SEARCH){query="";searchInfo="";results.clear();}
+        if(p==EDIT){nickname=book.me.name;username=book.me.user;avatar=book.me.icon;}
+        if(p==TOOLS){tab=SEND;route=BRIDGE;resend=null;}
+        render();
+    }
+    void chip(LinearLayout p,String text,int col,int gap){
+        TextView t=label(text,13,col,false);t.setPadding(px(12),px(10),px(12),px(10));t.setBackground(shape(0xff152d42,14,0));
+        t.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);add(p,t,gap);
+    }
+    void click(View v,String hint,Runnable fn){v.setFocusable(true);v.setClickable(true);v.setContentDescription(hint);v.setOnClickListener(x->fn.run());}
+    void pad(View v,int x,int y){v.setPadding(px(x),px(y),px(x),px(y));}
+    View symbol(int i,int col){return new Art(this,i,col);}
+    View roundIcon(int i,int col,String desc,Runnable fn){
+        FrameLayout f=new FrameLayout(this);f.setBackground(shape(PANEL,17,LINE));
+        f.addView(symbol(i,col),new FrameLayout.LayoutParams(px(25),px(25),Gravity.CENTER));click(f,desc,fn);return f;
+    }
+    LinearLayout.LayoutParams fixed(int a,int b){return new LinearLayout.LayoutParams(px(a),px(b));}
+    LinearLayout.LayoutParams gap(int w,int h,int start){LinearLayout.LayoutParams lp=fixed(w,h);lp.setMarginStart(px(start));return lp;}
+    void hero(String title,String subtitle,boolean small){
+        FrameLayout box=new FrameLayout(this);box.setBackground(shape(PANEL,22,0));box.setClipToOutline(true);
+        box.addView(symbol(Art.SCENE,0),new FrameLayout.LayoutParams(-1,-1));
+        LinearLayout words=column();words.setGravity(Gravity.CENTER_VERTICAL);pad(words,15,6);
+        TextView a=label(title,small?21:24,FG,true);a.setMaxLines(2);a.setEllipsize(TextUtils.TruncateAt.END);words.addView(a,fill());
+        TextView b=label(subtitle,13,0xffc6e2ee,false);b.setMaxLines(3);b.setEllipsize(TextUtils.TruncateAt.END);add(words,b,3);
+        FrameLayout.LayoutParams side=new FrameLayout.LayoutParams((int)((getResources().getDisplayMetrics().widthPixels-px(36))*.55f),-1,Gravity.RIGHT);
+        box.addView(words,side);LinearLayout.LayoutParams size=fill();size.height=px(small?115:143);size.topMargin=px(5);body.addView(box,size);
+    }
+    void section(String title){add(body,label(title,18,FG,true),17);}
+    void showFeedback(){feedback=label(info,14,GOLD,false);feedback.setVisibility(info.isEmpty()?View.GONE:View.VISIBLE);feedback.setAccessibilityLiveRegion(1);add(body,feedback,8);}
+    void tell(String s){info=s;if(feedback!=null){feedback.setText(s);feedback.setVisibility(s.isEmpty()?View.GONE:View.VISIBLE);}else toast(s);}
+    LinearLayout content(){
+        scroll=new ScrollView(this);scroll.setVerticalScrollBarEnabled(false);scroll.setFillViewport(true);
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        LinearLayout p=column();p.setPadding(px(18),px(8),px(18),px(24));scroll.addView(p,new ScrollView.LayoutParams(-1,-2));
-        if(!notice.isEmpty()){
-            TextView v=label(notice,14,MINT,true);v.setPadding(px(12),px(10),px(12),px(10));v.setBackground(shape(0xff133730,12,0));add(p,v,7);
-        }
-        if(tab==BOX){box(p);return;}
-        if(job!=null){
-            add(p,new Wave(this),24);status=label(job.msg,19,FG,true);status.setGravity(Gravity.CENTER);add(p,status,22);
-            TextView tip=label("أبقِ التطبيق مفتوحاً حتى انتهاء العملية.",14,MUTED,false);tip.setGravity(Gravity.CENTER);add(p,tip,12);
-            add(p,soft("إيقاف",this::cancel),30);return;
-        }
-        LinearLayout routes=row();
-        for(int i=0;i<3;i++){
-            final int z=i;
-            TextView r=button(ROUTES[i],BG,i==route?FG:MUTED,()->{route=z;notice="";render();});
-            LinearLayout seg=column();seg.addView(r,fill());View line=new View(this);line.setBackgroundColor(i==route?MINT:LINE);seg.addView(line,-1,px(2));routes.addView(seg,share(-2));
-        }
-        add(p,routes,2);
-        String[] heads={"جسر المسافات","رسالة بالنغمات","الشبكة المحلية"};
-        String[] sub=tab==SEND?new String[]{
-            "مرّر رسالة مشفّرة عبر مسافر أو تطبيق آخر. يمكن للمستلم فتحها بمفتاح الغرفة المشترك.",
-            "شغّل الاستقبال أولاً على الهاتف القريب. استعمل صوتاً معتدلاً وأبعد الهاتف عن أذنك.",
-            "اربط الهاتفين بنفس شبكة Wi-Fi أو نقطة اتصال. أدخل عنوان الهاتف المستقبِل."}:
-            new String[]{"الصق الرسالة المشفّرة أو جزءاً منها. يحتفظ الصندوق بالجزء الأول إلى أن يصل الثاني.",
-            "ضع الهاتفين متقاربين في مكان هادئ. الميكروفون يعمل هنا فقط، ولا يُحفظ الصوت.",
-            "اربط الهاتفين بنفس الشبكة أو نقطة اتصال، ثم أعطِ المرسل العنوان الظاهر عند الاستقبال."};
-        LinearLayout banner=row();
-        banner.addView(label(heads[route],21,FG,true),share(-2));banner.addView(new Wave(this),px(110),px(58));
-        add(p,banner,6);add(p,label(sub[route],14,MUTED,false),0);
-        if(tab==SEND)compose(p);else receive(p);
-        TextView info=label("رقم الغرفة  ·  ‎"+Envelope.room(vault.code())+"‎",13,MINT,true);
-        info.setGravity(Gravity.CENTER);add(p,info,16);
-        TextView how=button("كيف أُعدّ الهاتفين؟",BG,MUTED,this::help);how.setTextSize(14);add(p,how,0);
+        LinearLayout b=column();b.setPadding(px(18),px(3),px(18),px(22));scroll.addView(b,new ScrollView.LayoutParams(-1,-2));return b;
     }
-    void compose(LinearLayout p){
-        LinearLayout panel=card();
-        if(resend==null){
-            TextView count=label("",12,MUTED,false);
-            Runnable update=()->{
-                int n=draft.trim().getBytes(StandardCharsets.UTF_8).length;
-                int max=route==AUDIO?Tones.MAX_TEXT:Envelope.LIMIT;
-                count.setText("\u200e"+n+" / "+max+"\u200e بايت"+(route==AUDIO?"   ·   نحو "+(Tones.samples(Envelope.OVERHEAD+n)+Tones.RATE-1)/Tones.RATE+" ث":""));
-                count.setTextColor(n>max?SUN:MUTED);
-            };
-            LinearLayout cap=row();cap.addView(label("نص الرسالة",14,FG,true),share(-2));cap.addView(count);panel.addView(cap,fill());
-            EditText msg=field("اكتب هنا…",draft,false,3,s->{draft=s;lastPacket=null;lastText=lastRoom="";update.run();});update.run();add(panel,msg,9);
+    void top(){
+        LinearLayout line=row();pad(line,18,11);
+        if(page==CHAT||page==EDIT||page==CALL){
+            line.addView(roundIcon(Art.BACK,FG,"رجوع",this::onBackPressed),fixed(46,46));
+            TextView a=label(page==EDIT?"تعديل الحساب":page==CALL?"مكالمة صوتية":target.card.name,19,FG,true);
+            a.setMaxLines(1);a.setEllipsize(TextUtils.TruncateAt.END);pad(a,10,0);line.addView(a,share(-2));
+            if(page==CHAT)line.addView(roundIcon(Art.PHONE,MINT,"بدء مكالمة صوتية",this::placeCall),fixed(48,48));
         }else{
-            add(panel,label("إعادة تمرير  ·  ‎"+Envelope.label(resend),17,FG,true),0);
-            add(panel,label("ستُنقل الرسالة المشفّرة نفسها دون تغيير مفتاحها.",14,MUTED,false),4);
-            add(panel,button("إلغاء التمرير",WELL,MINT,()->{resend=null;render();}),10);
-        }
-        if(route==WIFI)add(panel,field("192.168.1.20",ip,true,1,s->ip=s),10);
-        add(p,panel,14);
-        String[] send={"تجهيز الرسالة المشفّرة","تشغيل النغمات","إرسال محلي"};
-        add(p,primary(send[route],this::send),13);
-        if(route==BRIDGE)add(p,soft("تقسيم إلى ٣ أجزاء  ·  يكفي وصول ٢",()->{byte[] b=seal();if(b!=null)parts(b);}),9);
-    }
-    void receive(LinearLayout p){
-        if(route==BRIDGE){
-            add(p,field("MW1.…  /  MWP1.…",incoming,true,4,s->incoming=s),17);
-            add(p,primary("استيراد إلى الصندوق",()->{
-                try{
-                    byte[] b=null;
-                    for(String s:Bridge.parse(incoming)){byte[] a=vault.ingest(s);if(a!=null)b=a;}
-                    incoming="";finishReceive(b);
-                }catch(Exception e){toast("تحقّق من الرمز كاملاً ومن صلاحية الرسالة وتاريخ الهاتف.");}
-            }),12);
-        }else if(route==AUDIO)add(p,primary("الاستماع لمدة ٥٠ ثانية",this::listen),20);
-        else add(p,primary("بدء الاستقبال لمدة دقيقة",this::wifiReceive),20);
-        add(p,label("يمكنك الاحتفاظ برسالة مغلقة وتمريرها دون معرفة مفتاح المرسل.",14,MUTED,false),14);
-    }
-    void box(LinearLayout p){
-        List<String> list=vault.items(),pending=vault.pieces();
-        LinearLayout line=row();line.addView(label("صندوق الرسائل",20,FG,true),share(-2));
-        if(list.size()+pending.size()>0)line.addView(button("مسح الكل",BG,SUN,()->new AlertDialog.Builder(this)
-            .setMessage("حذف جميع الرسائل والأجزاء نهائياً من هذا الهاتف؟").setPositiveButton("حذف",(d,i)->{vault.clear();draft="";lastPacket=null;lastText=lastRoom="";notice="";render();}).setNegativeButton("إلغاء",null).show()));
-        add(p,line,10);
-        add(p,label("تُحفظ آخر ٢٤ رسالة و٢٤ جزءاً محلياً. تنتهي صلاحية الرسائل بعد سبعة أيام من إنشائها.",13,MUTED,false),5);
-        if(list.isEmpty()&&pending.isEmpty()){
-            add(p,new Wave(this),38);TextView t=label("لا توجد رسائل محفوظة",17,FG,true);t.setGravity(Gravity.CENTER);add(p,t,20);
-            add(p,soft("استقبال رسالة",()->go(RECEIVE)),20);
-        }
-        for(String s:pending){
-            LinearLayout a=card();
-            add(a,label("بانتظار جزء آخر  ·  "+Bridge.index(s)+" من 3",16,SUN,true),0);
-            add(a,label("المجموعة  ‎"+Bridge.partId(s).substring(0,8),13,MUTED,false),5);
-            LinearLayout controls=row();controls.addView(button("تمرير الجزء",PANEL,MINT,()->shareToken(s)),share(48));
-            controls.addView(button("حذف",PANEL,SUN,()->{vault.remove(s);notice="";render();}),share(48));add(a,controls,6);add(p,a,12);
-        }
-        for(String s:list){
-            byte[] b=Bridge.whole(s);LinearLayout a=card();
-            String msg;boolean opened;
-            try{msg=Envelope.open(vault.code(),b);opened=true;}catch(Exception e){msg="رسالة مغلقة. أدخل مفتاح الغرفة لقراءتها أو مرّرها كما هي.";opened=false;}
-            TextView badge=label((opened?"مفتوحة بمفتاحك":"مفتاح مختلف أو بيانات غير صالحة")+"   ·   ‎"+Envelope.label(b),12,opened?MINT:SUN,true);
-            add(a,badge,0);
-            TextView text=label(msg,17,FG,false);text.setMaxLines(6);text.setEllipsize(TextUtils.TruncateAt.END);
-            final String full=msg;text.setOnClickListener(v->panel("الرسالة",full));add(a,text,8);
-            LinearLayout controls=row();
-            controls.addView(button("تمرير",PANEL,MINT,()->{resend=b;tab=SEND;route=BRIDGE;notice="";render();}),share(48));
-            controls.addView(button("تقسيم",PANEL,BLUE,()->parts(b)),share(48));
-            controls.addView(button("حذف",PANEL,SUN,()->{vault.remove(s);notice="";render();}),share(48));
-            add(a,controls,4);add(p,a,12);
-        }
-    }
-    void panel(String title,String body){
-        TextView msg=label(body,16,FG,false);msg.setPadding(px(20),px(16),px(20),px(12));
-        ScrollView sv=new ScrollView(this);sv.addView(msg);sv.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
-        AlertDialog a=new AlertDialog.Builder(this).setTitle(title).setView(sv).setPositiveButton("تم",null).create();show(a);
-    }
-    void show(AlertDialog a){
-        a.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        a.getWindow().setBackgroundDrawable(new android.graphics.drawable.InsetDrawable(shape(0xff132b38,22,LINE),px(10)));
-        a.getWindow().getDecorView().setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
-        a.show();
-    }
-    void help(){
-        panel("ابدأ بهاتفين","١. افتح «مفتاح الغرفة» على الجهاز الأول. انقل الرمز سرّاً إلى الجهاز الثاني، ثم تأكد من تطابق رقم الغرفة. لا تعطِ المفتاح للوسيط.\n\n٢. جرّب كلمة «سلام». على الهاتف الثاني اختر استقبال ثم نغمات وابدأ الاستماع. على الأول اختر إرسال ثم نغمات وشغّلها.\n\n٣. للمسافات البعيدة اختر «جسر». مرّر الرمز المشفّر بأي وسيلة متاحة، أو وزّع الأجزاء على ثلاثة مسارات. يكفي وصول جزأين مختلفين إلى نفس الهاتف.\n\n٤. لاستعمال هاتف وسيط دون شبكة، استقبل عليه بالنغمات أو Wi-Fi، ثم اختر «تمرير» من الصندوق عندما يقترب من المستلِم.\n\nلا يوجد اتصال عالمي تلقائي. لا يثبت فتح الرسالة هوية مرسلها. هذا نموذج تجريبي للرسائل غير الحساسة.");
-    }
-    void keys(){
-        LinearLayout body=column();body.setPadding(px(20),px(10),px(20),px(6));
-        add(body,label("رقم الغرفة  ·  ‎"+Envelope.room(vault.code()),15,MINT,true),0);
-        add(body,label("أعطِ الرمز للمستلم وحده عبر وسيلة خاصة. كل شخص يملكه يمكنه القراءة والإرسال.",14,MUTED,false),7);
-        TextView secret=label(Envelope.display(vault.code()),17,FG,true);secret.setTypeface(Typeface.MONOSPACE);
-        secret.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);secret.setTextDirection(View.TEXT_DIRECTION_LTR);secret.setGravity(Gravity.CENTER);
-        secret.setVisibility(View.GONE);
-        TextView reveal=soft("عرض أو إخفاء الرمز",()->secret.setVisibility(secret.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE));
-        add(body,reveal,12);add(body,secret,9);
-        add(body,label("للانضمام، اكتب رمز الهاتف الآخر. احتفظ برمزك الحالي أولاً لفتح رسائلك القديمة.",14,MUTED,false),13);
-        EditText e=field("XXXX XXXX …", "",true,2,s->{});add(body,e,8);
-        ScrollView sv=new ScrollView(this);sv.addView(body);
-        AlertDialog a=new AlertDialog.Builder(this).setTitle("مفتاح الغرفة").setView(sv).setNegativeButton("إغلاق",null).create();
-        add(body,primary("اعتماد الرمز",()->{
-            try{vault.change(e.getText().toString());lastPacket=null;lastText=lastRoom="";a.dismiss();notice="تم تغيير مفتاح الغرفة.";render();}
-            catch(IllegalArgumentException bad){e.setError("تحقّق من الحروف والأرقام الـ ٢٨.");}
-            catch(Exception err){toast("تعذّر حفظ المفتاح.");}
-        }),12);
-        add(body,soft("إنشاء مفتاح جديد",()->{
-            AlertDialog confirm=new AlertDialog.Builder(this).setMessage("هل احتفظت بالرمز القديم؟ سيُستبدل ولن تفتح رسائله بدونه.")
-              .setPositiveButton("إنشاء",(x,y)->{try{vault.change(Envelope.generate());lastPacket=null;lastText=lastRoom="";a.dismiss();render();keys();}catch(Exception ex){toast("تعذّر حفظ المفتاح.");}})
-              .setNegativeButton("إلغاء",null).create();show(confirm);
-        }),7);
-        show(a);
-    }
-    void shareToken(String token){
-        LinearLayout p=column();p.setPadding(px(20),px(6),px(20),px(12));
-        add(p,label("هذا النص مشفّر. استورده في «استقبال» ثم «جسر» على الهاتف الآخر. لا ترسل المفتاح معه.",14,MUTED,false),4);
-        TextView out=label(token,13,FG,false);out.setTextIsSelectable(true);out.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);out.setTextDirection(View.TEXT_DIRECTION_LTR);
-        out.setTypeface(Typeface.MONOSPACE);out.setBackground(shape(WELL,10,LINE));out.setPadding(px(10),px(8),px(10),px(8));
-        ScrollView sc=new ScrollView(this);sc.addView(out);p.addView(sc,-1,px(125));
-        add(p,primary("مشاركة النص المشفّر",()->{
-            Intent intent=new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,token);
-            startActivity(Intent.createChooser(intent,"تمرير الرمز المشفّر"));
-        }),12);
-        add(p,soft("نسخ الرمز المشفّر",()->{
-            ((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("Mawja",token));toast("نُسخ الرمز المشفّر.");
-        }),6);
-        String name=token.startsWith(Bridge.FULL)?"رسالة كاملة":"الجزء "+Bridge.index(token)+" من 3";
-        ScrollView wrap=new ScrollView(this);wrap.addView(p);
-        show(new AlertDialog.Builder(this).setTitle(name).setView(wrap).setNegativeButton("إغلاق",null).create());
-    }
-    void parts(byte[] frame){
-        String[] a=Bridge.split(frame);
-        LinearLayout p=column();p.setPadding(px(20),px(8),px(20),px(8));
-        add(p,label("وزّع الأجزاء على مسارات منفصلة. يكفي أي جزأين مختلفين، ثم يحتاج القارئ إلى المفتاح. التقسيم يفيد عند ضياع أحد الأجزاء.",15,MUTED,false),0);
-        for(int i=0;i<3;i++){
-            final int j=i;
-            add(p,soft("عرض ومشاركة الجزء "+(i+1),()->shareToken(a[j])),9);
-        }
-        add(p,label("المجموعة  ‎"+Bridge.partId(a[0]).substring(0,8),13,MINT,true),10);
-        ScrollView sv=new ScrollView(this);sv.addView(p);
-        show(new AlertDialog.Builder(this).setTitle("ثلاثة مسارات").setView(sv).setNegativeButton("إغلاق",null).create());
-    }
-    byte[] seal(){
-        try{
-            if(resend!=null){
-                if(!Envelope.fresh(resend,Envelope.now())){toast("انتهت صلاحية الرسالة.");return null;}
-                return resend;
+            ImageView mark=new ImageView(this);mark.setImageResource(R.drawable.mark);line.addView(mark,fixed(40,40));
+            TextView brand=label("موجة",23,FG,true);pad(brand,9,0);line.addView(brand,share(-2));
+            if(page==START){TextView guest=button("دخول كضيف",PANEL,MINT,()->nav(TOOLS));guest.setTextSize(13);line.addView(guest,fixed(107,46));}
+            else{
+                String s=!book.network?(book.local?"قريب":"على الجهاز"):netFail?"تعذّر الربط":book.me.available(Envelope.now())?"ظاهر بالبحث":"الإنترنت مفعّل";
+                TextView mode=label(s,12,netFail?GOLD:MINT,true);pad(mode,9,6);mode.setBackground(shape(0xff123140,16,0));click(mode,s+"، إعدادات الاتصال",()->nav(PROFILE));line.addView(mode);
+                View av=symbol(book.me.icon,MINT);click(av,"حسابي",()->nav(PROFILE));line.addView(av,gap(44,44,10));
             }
-            String msg=draft.trim();int n=msg.getBytes(StandardCharsets.UTF_8).length;
-            if(n==0||n>Envelope.LIMIT){toast("اكتب رسالة بين ١ و٢٠٤٨ بايت.");return null;}
-            byte[] b;
-            if(lastPacket!=null && lastText.equals(msg) && lastRoom.equals(vault.code()) && Envelope.fresh(lastPacket,Envelope.now()) && vault.items().contains(Bridge.export(lastPacket))){
-                b=lastPacket;
-            }else{
-                b=Envelope.seal(vault.code(),msg,Envelope.now());
-                lastPacket=b;lastText=msg;lastRoom=vault.code();
-            }
-            if(!vault.store(b))throw new IllegalStateException();
-            return b;
-        }catch(Exception e){toast("تعذّر تجهيز الرسالة.");return null;}
+        }root.addView(line,fill());
     }
-    void send(){
-        hideKeyboard();
-        if(route==AUDIO){
-            int n=resend==null?draft.trim().getBytes(StandardCharsets.UTF_8).length:resend.length-Envelope.OVERHEAD;
-            if(n>Tones.MAX_TEXT){toast("حد النغمات ١٦٠ بايت. قصّر النص أو استعمل الجسر.");return;}
-        }
-        InetAddress target=null;
-        if(route==WIFI){try{target=Lan.parse(ip);}catch(Exception e){toast("أدخل عنوان IPv4 محلياً من الهاتف الآخر.");return;}}
-        byte[] b=seal();if(b==null)return;
-        if(route==BRIDGE)shareToken(Bridge.export(b));
-        else if(route==AUDIO){
-            if(((android.media.AudioManager)getSystemService(AUDIO_SERVICE)).getStreamVolume(android.media.AudioManager.STREAM_MUSIC)==0){
-                toast("ارفع صوت الوسائط قليلاً ثم أعد المحاولة.");return;
-            }
-            launch("التحضير للبث…",j->{Acoustic.play(b,j);j.end("انتهى بث النغمات. تحقّق من صندوق المستقبِل.",null);});
-        }else{
-            final InetAddress dest=target;
-            launch("الاتصال بالهاتف…",j->{j.lan.send(dest,b);j.end("أكّد الجهاز الآخر حفظ الرسالة. لم يُؤكَّد فتحها.",null);});
-        }
+    void bottom(){
+        LinearLayout bar=row();bar.setBackgroundColor(0xff0c1930);bar.setPadding(px(4),px(7),px(4),px(7));
+        int[] pages={HOME,SEARCH,FRIENDS,TOOLS,PROFILE};int[] icons={Art.HOME,Art.FIND,Art.CHAT,Art.RADIO,Art.PERSON};
+        String[] titles={"الرئيسية","بحث","الرسائل","الأدوات","حسابي"};
+        for(int i=0;i<5;i++){
+            final int id=pages[i];LinearLayout item=column();item.setGravity(Gravity.CENTER);int col=page==id?MINT:MUTED;
+            if(page==id)item.setBackground(shape(0xff15344b,16,0));
+            item.addView(symbol(icons[i],col),fixed(24,24));
+            String title=titles[i]+(id==FRIENDS&&book.unread()>0?" "+book.unread():"");
+            TextView text=label(title,12,col,true);text.setGravity(Gravity.CENTER);text.setMaxLines(1);item.addView(text,fill());
+            click(item,title,()->nav(id));item.setSelected(page==id);bar.addView(item,share(55));
+        }root.addView(bar,fill());
     }
-    void listen(){
-        if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){
-            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},17);return;
+    boolean initialized=false;
+    @Override void render(){
+        if(!ready||isFinishing()||isDestroyed())return;
+        if(!initialized){initialized=true;connect();}
+        feedback=null;chatInput=null;matches=null;conversation=null;
+        if(page==TOOLS){super.render();if(book.me!=null&&job==null)bottom();return;}
+        hideKeyboard();root.removeAllViews();top();body=content();
+        if(!alert.isEmpty())chip(body,alert,MINT,6);
+        switch(page){
+            case START:case EDIT:registration();break;
+            case HOME:home();break;
+            case SEARCH:search();break;
+            case FRIENDS:friends();break;
+            case PROFILE:profile();break;
+            case CHAT:chat();break;
+            case CALL:callPage();break;
         }
-        launch("تهيئة الميكروفون…",j->{
-            byte[] b=Acoustic.record(j);
-            if(b==null)j.end("لم تصل نغمات كاملة. قرّب الهاتفين وأعد المحاولة.",null);
-            else if(vault.store(b))j.end("",b);
-            else j.end("رسالة قديمة أو تاريخ جهاز غير صحيح.",null);
+        if(page>=HOME&&page<=PROFILE)bottom();
+        body.setAlpha(.7f);body.animate().alpha(1).setDuration(160).start();
+    }
+    void registration(){
+        if(page==START)hero("مرحباً بك","أنشئ هويتك بلا رقم هاتف أو بريد.",false);
+        section("اختر شارتك");
+        LinearLayout icons=row();View[] badges=new View[6];
+        for(int i=0;i<6;i++){
+            int idx=i;FrameLayout box=new FrameLayout(this);badges[i]=box;
+            box.addView(symbol(i,MINT),new FrameLayout.LayoutParams(px(38),px(38),Gravity.CENTER));
+            click(box,Art.NAMES[i],()->{avatar=idx;highlight(badges);});icons.addView(box,share(50));
+        }
+        highlight(badges);add(body,icons,7);
+        add(body,label("اسم العرض",14,FG,true),12);
+        EditText first=field("مثلاً، أنس",nickname,false,1,s->nickname=s);add(body,first,5);
+        add(body,label("اسم المستخدم",14,FG,true),10);
+        EditText second=field("@anas_wave",username,true,1,s->username=s);add(body,second,5);
+        second.setEnabled(page==START);
+        first.setImeOptions(EditorInfo.IME_ACTION_NEXT);first.setOnEditorActionListener((v,i,e)->{second.requestFocus();return true;});
+        add(body,label(page==EDIT?"يبقى اسم المستخدم والبصمة ثابتين.":"من 3 إلى 20 حرفاً إنجليزياً أو رقماً أو _ ويبدأ بحرف.",12,MUTED,false),5);
+        showFeedback();add(body,primary(page==START?"إنشاء حسابي":"حفظ التغييرات",this::register),14);
+        if(page==START)add(body,soft("استرجاع حساب محفوظ",this::restoreFile),7);
+        add(body,label("حسابك على هذا الجهاز. احفظ نسخة استرجاع قبل حذف التطبيق. الظهور للعامة اختياري.",13,MUTED,false),10);
+    }
+    void highlight(View[] buttons){
+        for(int i=0;i<6;i++){buttons[i].setSelected(avatar==i);buttons[i].setBackground(avatar==i?shape(PANEL,15,MINT):null);}
+    }
+    void register(){
+        if(busy)return;
+        final String name=nickname.trim(),h=Identity.handle(username);final int icon=avatar;final boolean edit=book.me!=null;
+        if(!Identity.validName(name)){tell("اكتب اسماً من 1 إلى 29 حرفاً دون رموز خاصة.");return;}
+        if(!Identity.validHandle(h)){tell("جرّب اسماً مثل anas_wave. استعمل حروفاً إنجليزية وابدأ بحرف.");return;}
+        hideKeyboard();busy=true;tell("جارٍ حفظ الحساب على الهاتف…");
+        pool.execute(()->{
+            try{
+                Identity pair=edit?book.identity:Identity.make();Identity.Card card=pair.profile(name,h,icon,0);
+                ui.post(()->{if(isDestroyed())return;busy=false;book.identity=pair;book.me=card;book.renew=false;book.save();
+                    page=edit?PROFILE:HOME;info="";alert=edit?"حُفظ التعديل. أعد نشر بطاقتك إذا رغبت في تحديث البحث.":"حسابك جاهز. اختر من يستطيع العثور عليك.";
+                    if(!pendingCard.isEmpty()){query=pendingCard;pendingCard="";page=SEARCH;}
+                    stopLocal();connect();render();});
+            }catch(Exception e){ui.post(()->{busy=false;tell("تعذّر إعداد الحساب. حاول مجدداً.");});}
         });
+    }
+    void option(LinearLayout p,int icon,String title,String desc,Runnable action){
+        LinearLayout box=row();pad(box,13,13);box.setBackground(shape(PANEL,18,LINE));
+        FrameLayout iconBox=new FrameLayout(this);iconBox.setBackground(shape(0xff19354f,14,0));iconBox.addView(symbol(icon,MINT),new FrameLayout.LayoutParams(px(25),px(25),Gravity.CENTER));box.addView(iconBox,fixed(43,43));
+        LinearLayout words=column();pad(words,10,0);add(words,label(title,16,FG,true),0);add(words,label(desc,13,MUTED,false),2);box.addView(words,share(-2));
+        View arrow=symbol(Art.BACK,MUTED);arrow.setScaleX(-1);box.addView(arrow,fixed(17,17));click(box,title+"، "+desc,action);add(p,box,10);
+    }
+    void home(){
+        hero("أهلاً، "+book.me.name,"‎@"+book.me.user+"‎",false);
+        TextView searchBox=button("ابحث عن شخص بالاسم",PANEL,MINT,()->nav(SEARCH));searchBox.setBackground(shape(PANEL,16,LINE));add(body,searchBox,13);
+        if(book.unread()>0)option(body,Art.CHAT,"لديك "+book.unread()+" من التنبيهات","راجع الطلبات والرسائل",()->nav(FRIENDS));
+        section("ابدأ التواصل");
+        if(!book.me.available(Envelope.now())||!book.network)option(body,Art.COMPASS,"الظهور في البحث","شارك اسمك لمدة تصل إلى 12 ساعة",this::publish);
+        option(body,Art.FIND,"اكتشف القريبين","على شبكة Wi-Fi نفسها، دون إنترنت",()->{nav(SEARCH);near();});
+        option(body,Art.SHARE,"شارك بطاقتك","أضف شخصاً بالبطاقة دون نشر اسمك",this::shareCard);
+        option(body,Art.RADIO,"أدوات موجة","النغمات والجسر وصندوق الرسائل المشفّرة",()->nav(TOOLS));
+    }
+    void profile(){
+        LinearLayout card=card(),line=row();
+        line.addView(symbol(book.me.icon,0),fixed(62,62));LinearLayout names=column();pad(names,12,0);
+        add(names,label(book.me.name,20,FG,true),0);add(names,label("‎@"+book.me.user,15,MINT,true),3);line.addView(names,share(-2));
+        card.addView(line,fill());add(card,label("بصمتك  ·  ‎"+book.me.shortId(),13,MUTED,false),8);
+        LinearLayout pair=row();pair.addView(button("تعديل",WELL,FG,()->nav(EDIT)),share(48));pair.addView(button("مشاركة البطاقة",PANEL,MINT,this::shareCard),share(48));add(card,pair,10);add(body,card,8);
+        section("من يستطيع الوصول إليك؟");
+        String when=book.me.available(Envelope.now())?"تنتهي البطاقة نحو "+stamp(book.me.published+Identity.WINDOW):"متاح اختيارياً لمدة 12 ساعة";
+        option(body,Art.COMPASS,"نشر بطاقة البحث",when,this::publish);
+        if(book.renew)option(body,Art.COMPASS,"إيقاف التجديد التلقائي","تبقى البطاقة السابقة حتى انتهاء مدتها",()->{book.renew=false;book.save();render();});
+        option(body,Art.CHAT,book.network?"إيقاف اتصال الإنترنت":"تفعيل اتصال الإنترنت","لتلقّي طلبات ورسائل الإنترنت والتطبيق مفتوح",this::toggleNetwork);
+        option(body,Art.RADIO,book.local?"إيقاف الظهور القريب":"تفعيل الظهور القريب","يعرض بطاقتك لمن على نفس شبكة Wi-Fi",this::toggleLocal);
+        option(body,Art.SHIELD,"حفظ نسخة استرجاع","انقل هويتك وأصدقاءك بملف مشفّر ورمز منفصل",this::backup);
+        option(body,Art.SHIELD,"الأمان وحدود الاستخدام","الخصوصية، تكلفة الخدمة، المكالمات والتراخيص",this::safety);
+        for(Book.User u:book.users.values())if(u.state==Book.BLOCKED)option(body,Art.PERSON,"رفع الحظر عن @"+u.card.user,u.card.shortId(),()->{book.users.remove(u.card.id);book.save();render();});
+        showFeedback();
+    }
+    void safety(){panel("بياناتك واتصالك","تُحمى بيانات الحساب ومحتوى المحادثات بمفتاح على الجهاز. تحقق من البصمة عبر وسيلة موثوقة قبل قبول أي شخص، فالاسم قابل للتكرار.\n\nالبحث البعيد مؤقت عبر ntfy.sh، ويمكن تخمين اسم البحث. يستطيع من يراقب القناة رؤية بيانات البطاقة والتوقيت والاتصال، وقد تُنسخ البطاقة العامة. لا يعني إيقاف الإنترنت حذف المنشورات السابقة.\n\nيمكن أن تتغير حدود الخدمة المجانية. تتطلب مكالمة الإنترنت اتصالاً مباشراً وتستعمل خادم STUN من Google، وقد تكشف عنوان الشبكة للطرف الآخر. لا يوجد خادم TURN مدفوع. لا تستخدم النموذج للطوارئ أو الأسرار.\n\nتراخيص WebRTC وIBM Plex متاحة في مجلد assets داخل الحزمة.");}
+    void confirm(String heading,String bodyText,String yes,Runnable accept){
+        TextView t=label(bodyText,15,FG,false);pad(t,21,15);ScrollView sc=new ScrollView(this);sc.addView(t);
+        show(new AlertDialog.Builder(this).setTitle(heading).setView(sc).setPositiveButton(yes,(d,i)->accept.run()).setNegativeButton("إلغاء",null).create());
+    }
+    void shareCard(){
+        String token=book.me.token;
+        confirm("بطاقة التواصل","تحتوي على اسمك وشارتك ومفاتيحك العامة. أرسلها لمن تسمح له بطلب التواصل. يستطيع المستلم لصقها في البحث. لا تتضمن مفاتيحك الخاصة.","مشاركة",()->{
+            Intent i=new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,token);
+            startActivity(Intent.createChooser(i,"مشاركة بطاقة موجة"));
+        });
+    }
+    void search(){
+        hero("اعثر على شخص","باسم المستخدم الكامل أو ببطاقة موجة.",true);
+        EditText q=field("اسم المستخدم أو بطاقة موجة",query,false,1,s->{query=s;searchInfo="";updateMatches();});
+        q.setImeOptions(EditorInfo.IME_ACTION_SEARCH);q.setOnEditorActionListener((v,i,e)->{onlineLookup();return true;});
+        add(body,q,12);
+        LinearLayout line=row();line.addView(primary("بحث بالاسم",this::onlineLookup),share(51));View gap=new View(this);line.addView(gap,px(9),1);
+        line.addView(soft("قريب منّي",this::near),share(51));add(body,line,10);
+        showFeedback();matches=column();add(body,matches,2);updateMatches();
+        if(query.startsWith("MWC2."))ui.post(()->{if(page==SEARCH&&query.startsWith("MWC2."))onlineLookup();});
+    }
+    void updateMatches(){
+        if(matches==null||page!=SEARCH)return;matches.removeAllViews();
+        LinkedHashMap<String,Identity.Card> all=new LinkedHashMap<>(results);
+        for(Book.User u:book.users.values())if(u.state!=Book.BLOCKED)all.put(u.card.id,u.card);
+        if(!searchInfo.isEmpty())chip(matches,searchInfo,MINT,9);
+        int count=0;
+        for(Identity.Card c:all.values()){
+            if(c.id.equals(book.me.id)||!c.matches(query)||book.get(c).state==Book.BLOCKED)continue;
+            if(count++>=40)break;
+            contact(matches,book.get(c));
+        }
+        if(count==0&&searchInfo.isEmpty())add(matches,label(query.isEmpty()?"ابحث محلياً أثناء الكتابة. للبحث عبر الإنترنت اكتب اسم المستخدم كاملاً واضغط «بحث بالاسم».":"لا يوجد تطابق محفوظ. جرّب البحث عبر الإنترنت أو الأجهزة القريبة.",14,MUTED,false),15);
+    }
+    void onlineLookup(){
+        if(searching)return;hideKeyboard();
+        String term=query.trim();
+        if(term.startsWith("MWC2.")){
+            try{
+                Identity.Card c=new Identity.Card(term);if(c.id.equals(book.me.id)){tell("هذه بطاقتك أنت.");return;}
+                results.put(c.id,c);query=c.user;info="";render();
+            }catch(Exception e){tell("هذه البطاقة غير مكتملة أو لم يصح توقيعها.");}return;
+        }
+        final String h=Identity.handle(term);
+        if(!Identity.validHandle(h)){tell("أدخل اسم المستخدم كاملاً مثل @anas_wave.");return;}
+        if(!book.network){askNetwork(this::onlineLookup);return;}
+        searching=true;tell("جارٍ البحث عبر الإنترنت…");
+        pool.execute(()->{
+            try{
+                List<Identity.Card> cards=relay.find(h);
+                ui.post(()->{
+                    searching=false;if(isDestroyed()||page!=SEARCH||!book.network||!Identity.handle(query).equals(h))return;
+                    tell("");results.clear();for(Identity.Card c:cards)if(!c.id.equals(book.me.id))results.put(c.id,c);
+                    searchInfo=results.isEmpty()?"لم نجد بطاقة عامة نشطة لهذا الاسم. اطلب من صاحبها نشرها أو مشاركتها معك.":"تحقّق من بصمة صاحب الحساب. الأسماء قد تتكرر.";updateMatches();
+                });
+            }catch(Exception e){ui.post(()->{searching=false;if(page==SEARCH)tell(error(e));});}
+        });
+    }
+    void contact(LinearLayout p,Book.User user){
+        Identity.Card c=user.card;LinearLayout cell=card(),r=row();r.addView(symbol(c.icon,MINT),fixed(46,46));LinearLayout names=column();pad(names,9,0);
+        add(names,label(c.name,16,FG,true),0);add(names,label("‎@"+c.user,14,MINT,false),2);r.addView(names,share(-2));
+        TextView t=label(user.unread>0?""+user.unread:nearby.containsKey(c.id)?"قريب":"",13,GOLD,true);r.addView(t);
+        cell.addView(r,fill());add(cell,label("بصمة  ‎"+c.shortId(),12,MUTED,false),6);
+        LinearLayout actions=row();
+        if(user.state==Book.FRIEND){
+            actions.addView(button("محادثة",WELL,MINT,()->openChat(user)),share(48));
+            actions.addView(button("اتصال صوتي",PANEL,BLUE,()->{target=user;placeCall();}),share(48));
+        }else if(user.state==Book.REQUEST){
+            actions.addView(button("قبول الطلب",WELL,MINT,()->accept(user)),share(48));
+            actions.addView(button("حظر",PANEL,HOT,()->block(user)),share(48));
+        }else if(user.state==Book.SENT){
+            actions.addView(button("بانتظار الموافقة",WELL,MUTED,()->toast("ألغِ الطلب محلياً إن أردت إعادة المحاولة.")),share(48));
+            actions.addView(button("إلغاء محلي",PANEL,GOLD,()->{book.users.remove(user.card.id);book.save();render();}),share(48));
+        }else actions.addView(button("طلب تواصل",WELL,MINT,()->invite(user)),share(48));
+        add(cell,actions,9);add(p,cell,11);
+    }
+    void invite(Book.User u){
+        confirm("طلب تواصل مع "+u.card.name,"تحقّق من البصمة ‎"+u.card.shortId()+"‎ قبل المتابعة. تصل بطاقتك لهذا الشخص مع الطلب. انتظر موافقته قبل إرسال الرسائل أو الاتصال.","إرسال الطلب",()->{
+            if(u.state!=Book.NONE)return;
+            transmit(u,Identity.ASK,"",()->{book.set(u,Book.SENT);alert="أُرسل الطلب. بانتظار موافقة الطرف الآخر.";render();});
+        });
+    }
+    void accept(Book.User u){
+        confirm("تأكيد البصمة","توافق على تلقّي رسائل ومكالمات من الحساب ذي البصمة ‎"+u.card.shortId()+"‎. قارنها مع صاحبها قبل القبول.","قبول",()->{
+            transmit(u,Identity.ALLOW,"",()->{book.set(u,Book.FRIEND);openChat(u);});
+        });
+    }
+    void block(Book.User u){
+        confirm("حظر الحساب","ستتجاهل موجة الرسائل والطلبات الواردة من هذه البصمة. يمكنك إلغاء الحظر من حسابي.","حظر",()->{
+            u.unread=0;book.set(u,Book.BLOCKED);nav(FRIENDS);
+        });
+    }
+    void friends(){
+        hero("الرسائل","طلبات التواصل ومحادثاتك الخاصة",true);
+        showFeedback();
+        List<Book.User> users=new ArrayList<>(book.users.values());
+        users.sort((a,b)->Long.compare(b.touched,a.touched));
+        int shown=0;
+        for(int state:new int[]{Book.REQUEST,Book.FRIEND,Book.SENT}){
+            int n=0;
+            for(Book.User u:users)if(u.state==state){
+                if(n++==0)section(state==Book.REQUEST?"طلبات واردة":state==Book.SENT?"طلبات مرسلة":"أصدقاؤك");
+                shown++;contact(body,u);
+            }
+        }
+        if(shown==0)chip(body,"هنا ستظهر الطلبات الجديدة. ابحث عن صديق وأرسل له طلب تواصل.",MUTED,14);
+        add(body,primary("البحث عن صديق",()->nav(SEARCH)),14);
+        if(book.network)add(body,soft("تحديث الوارد",()->{lastPoll=0;poll();tell("يتم فحص الوارد أثناء فتح التطبيق.");}),10);
+    }
+    String stamp(long sec){return new SimpleDateFormat("HH:mm",Locale.ROOT).format(new Date(sec*1000L));}
+    void openChat(Book.User u){
+        target=u;u.unread=0;book.save();nav(CHAT);
+    }
+    void chat(){
+        Identity.Card c=target.card;
+        TextView sub=label("‎@"+c.user+"   ·   "+c.shortId()+"   ·   "+(nearby.containsKey(c.id)?"Wi-Fi":"عبر الإنترنت"),13,MINT,true);
+        pad(sub,4,6);add(body,sub,0);
+        add(body,button("خيارات المحادثة",PANEL,MUTED,()->{
+            Book.User current=target;
+            show(new AlertDialog.Builder(this).setTitle("المحادثة").setItems(new String[]{"عرض البصمة الكاملة","حذف الرسائل من هاتفي","حظر"},(d,i)->{
+                if(i==0)panel("قارن البصمة الكاملة",current.card.id);
+                if(i==1)confirm("مسح السجل","سيُحذف سجل هذه المحادثة على هذا الهاتف.","حذف",()->{current.lines=new JSONArray();book.save();render();});
+                if(i==2)block(current);
+            }).create());
+        }),4);
+        conversation=column();add(body,conversation,11);showFeedback();
+        LinearLayout bottom=row();pad(bottom,12,9);bottom.setBackgroundColor(PANEL);
+        chatInput=field("اكتب رسالة…",drafts.getOrDefault(c.id,""),false,1,s->drafts.put(c.id,s));
+        chatInput.setFilters(new InputFilter[]{new InputFilter.LengthFilter(1000)});
+        chatInput.setImeOptions(EditorInfo.IME_ACTION_SEND);chatInput.setOnEditorActionListener((v,i,e)->{sendChat();return true;});
+        bottom.addView(chatInput,share(-2));bottom.addView(roundIcon(Art.SEND,MINT,"إرسال الرسالة",this::sendChat),gap(52,52,7));root.addView(bottom,fill());
+        messages();
+    }
+    void messages(){
+        if(page!=CHAT||conversation==null)return;conversation.removeAllViews();
+        if(target.lines.length()==0)chip(conversation,"أنتما الآن على اتصال. تبقى آخر 80 رسالة على جهازك. افتحا موجة معاً للمكالمات.",MUTED,4);
+        for(int i=0;i<target.lines.length();i++){
+            JSONObject j=target.lines.optJSONObject(i);
+            boolean mine=j.optBoolean("mine");
+            LinearLayout bubble=column();pad(bubble,13,8);bubble.setBackground(shape(mine?0xff14494f:PANEL,17,0));
+            TextView msg=label(j.optString("msg"),16,FG,false);msg.setTextIsSelectable(true);
+            add(bubble,msg,0);add(bubble,label(stamp(j.optLong("at"))+(mine?"  ·  أُرسلت":""),12,mine?MINT:MUTED,false),3);
+            LinearLayout.LayoutParams params=fill();params.topMargin=px(7);
+            if(mine)params.setMarginEnd(px(45));else params.setMarginStart(px(45));conversation.addView(bubble,params);
+        }
+        scroll.post(()->{if(page==CHAT)scroll.fullScroll(View.FOCUS_DOWN);});
+    }
+    void sendChat(){
+        if(sending||target==null||chatInput==null)return;
+        final String msg=chatInput.getText().toString().trim();if(msg.isEmpty())return;
+        if(Identity.bytes(msg).length>1800){tell("الرسالة طويلة. قصّر النص وأعد المحاولة.");return;}
+        final Book.User u=target;
+        transmit(u,Identity.TEXT,msg,()->{
+            u.line(true,msg,Envelope.now());book.save();
+            if(drafts.getOrDefault(u.card.id,"").trim().equals(msg)){
+                drafts.remove(u.card.id);if(page==CHAT&&target==u&&chatInput!=null)chatInput.setText("");
+            }
+            if(page==CHAT&&target==u){tell("");messages();}
+        });
+    }
+    void askNetwork(Runnable after){
+        confirm("الاتصال عبر الإنترنت","تستخدم موجة خدمة ntfy.sh العامة لفحص الوارد وطلبات البحث. اسم البحث قابل للتخمين. قد تظهر بطاقة المرسل والتوقيت للخدمة، ومحتوى المحادثة مشفّر. لا تُنشر بطاقتك في البحث إلا بإذنك. توجد حدود مجانية وتكلفة بياناتك المعتادة.","تفعيل",()->{
+            book.network=true;book.save();connect();after.run();
+        });
+    }
+    void toggleNetwork(){
+        if(book.network){
+            book.network=false;book.renew=false;book.save();netFail=false;ui.removeCallbacks(sync);results.clear();
+            alert="توقّف الاتصال بالإنترنت. قد تبقى البطاقة المنشورة متاحة حتى انتهاء المدة.";render();
+        }else askNetwork(this::render);
+    }
+    long renewAttempt;
+    void publish(){
+        if(busy)return;
+        LinearLayout content=column();pad(content,20,14);
+        add(content,label("سيُنشر اسم العرض واسم المستخدم والشارة والمفاتيح العامة عبر ntfy.sh. تسمح بذلك بتلقّي الطلبات وتشغيل الإنترنت. قد تُنسخ البطاقة ولا يمكن سحب النسخ السابقة. مدة الظهور تصل إلى 12 ساعة.",15,FG,false),0);
+        CheckBox auto=new CheckBox(this);auto.setChecked(book.renew);auto.setText("تجديد الظهور تلقائياً أثناء فتح التطبيق بعد مرور 10 ساعات");auto.setTextSize(14);auto.setTextColor(MINT);auto.setTypeface(normal);auto.setMinHeight(px(48));add(content,auto,12);
+        ScrollView wrapper=new ScrollView(this);wrapper.addView(content);
+        show(new AlertDialog.Builder(this).setTitle("الظهور في دليل عام").setView(wrapper).setNegativeButton("إلغاء",null)
+            .setPositiveButton("نشر بطاقتي",(d,i)->publishNow(auto.isChecked(),false)).create());
+    }
+    void publishNow(boolean renew,boolean automatic){
+        if(busy||!active)return;
+        busy=true;renewAttempt=Envelope.now();Identity.Card old=book.me;if(!automatic)toast("جارٍ نشر البطاقة…");
+        pool.execute(()->{
+            try{
+                Identity.Card publicId=book.identity.profile(old.name,old.user,old.icon,Envelope.now());relay.announce(publicId);
+                ui.post(()->{busy=false;if(isDestroyed()||book.me!=old)return;
+                    if(automatic&&(!book.network||!book.renew))return;
+                    book.me=publicId;book.network=true;book.renew=renew;book.save();
+                    if(!automatic){
+                        connect();alert="نُشرت بطاقة ‎@"+book.me.user+"‎. يمكن العثور عليها بالاسم الكامل.";
+                        if(page!=CHAT&&page!=CALL&&job==null)render();
+                    }
+                });
+            }catch(Exception e){ui.post(()->{busy=false;if(!automatic)toast(error(e));});}
+        });
+    }
+    void toggleLocal(){
+        if(book.local){book.local=false;book.save();stopLocal();render();}
+        else confirm("السماح بالاكتشاف","يستطيع مستخدمو التطبيق على شبكة Wi-Fi نفسها طلب بطاقتك أثناء فتح موجة. يمكنهم رؤية اسمك وشارتك ومفاتيحك العامة.","إظهار على الشبكة",()->{book.local=true;book.save();connect();render();});
+    }
+    void near(){
+        if(searching)return;
+        if(!book.local){confirm("اكتشاف القريبين","لتبادل الطلبات محلياً فعّل الظهور على الشبكة. ستظهر بطاقتك لأجهزة موجة القريبة أثناء فتح التطبيق. فعّل الخيار على الهاتفين.","تفعيل وبحث",()->{book.local=true;book.save();connect();near();});return;}
+        connect();if(beacon==null)return;final Beacon current=beacon;searching=true;results.clear();nearby.clear();tell("نبحث على شبكة Wi-Fi…");
+        pool.execute(()->{
+            try{
+                current.discover();ui.post(()->{searching=false;if(page!=SEARCH||current!=beacon)return;tell("");searchInfo=results.isEmpty()?"لم نجد أجهزة. تأكد من فتح موجة وتفعيل الظهور القريب على الهاتف الآخر.":"ظهرت أجهزة على شبكتك.";updateMatches();});
+            }catch(Exception e){ui.post(()->{searching=false;if(page==SEARCH)tell("راجع شبكة Wi-Fi. قد تمنع الشبكة اكتشاف الأجهزة.");});}
+        });
+    }
+    void stopLocal(){Beacon b=beacon;beacon=null;if(b!=null)b.close();nearby.clear();}
+    void connect(){
+        if(!active||book==null||book.me==null||isDestroyed())return;
+        if(book.local&&beacon==null){
+            beacon=new Beacon(book.me,new Beacon.Listener(){
+                public void arrived(String packet,InetAddress ip){if(!pool.isShutdown())pool.execute(()->{try{
+                    Identity.Letter m=book.identity.read(book.me,packet,Envelope.now());
+                    ui.post(()->{if(active&&book.local){nearby.put(m.from.id,ip);incomingLetter(m);book.save();}});
+                }catch(Exception ignored){}});}
+                public void discovered(Identity.Card c,InetAddress ip){ui.post(()->{
+                    if(!active||!book.local)return;nearby.put(c.id,ip);results.put(c.id,c);updateMatches();
+                });}
+                public void failure(){ui.post(()->{if(active&&beacon!=null){stopLocal();toast("تعذّر تشغيل الاكتشاف القريب. أعد تفعيله.");}});}
+            });beacon.run();
+        }
+        ui.removeCallbacks(sync);
+        if(book.network)ui.post(sync);
+    }
+    final Runnable sync=new Runnable(){public void run(){
+        if(!active||book==null||!book.network||isDestroyed())return;
+        if(book.renew&&book.me!=null&&book.me.published>0&&Envelope.now()-book.me.published>=36000&&Envelope.now()-renewAttempt>=1800)publishNow(true,true);
+        poll();ui.postDelayed(this,2500);
+    }};
+    String error(Exception e){return "limit".equals(e.getMessage())?"بلغت حد الخدمة. انتظر أو استخدم الشبكة المحلية.":"تعذّر الوصول للخدمة. تحقّق من الإنترنت أو جرّب لاحقاً.";}
+    void poll(){
+        if(polling||!book.network||!active)return;
+        long interval=failures>0?Math.min(120000L,15000L*failures):(page==CHAT||page==CALL?6000:11000);
+        if(lastPoll>0&&SystemClock.elapsedRealtime()-lastPoll<interval)return;
+        polling=true;lastPoll=SystemClock.elapsedRealtime();
+        Identity.Card me=book.me;Identity keys=book.identity;
+        long since=Math.max(Envelope.now()-Identity.WINDOW,book.cursor-8);
+        pool.execute(()->{
+            try{
+                List<Identity.Letter> list=new ArrayList<>();
+                for(String s:relay.collect(me,since))try{list.add(keys.read(me,s,Envelope.now()));}catch(Exception ignored){}
+                ui.post(()->{
+                    polling=false;if(!book.network||!active||isDestroyed())return;
+                    netFail=false;failures=0;boolean changed=false;
+                    for(Identity.Letter m:list){
+                        book.cursor=Math.max(book.cursor,Math.min(m.at,Envelope.now()));
+                        if(incomingLetter(m))changed=true;
+                    }
+                    if(changed)book.save();
+                });
+            }catch(Exception e){ui.post(()->{polling=false;if(!book.network)return;netFail=true;failures++;if(failures==1)toast(error(e));});}
+        });
+    }
+    boolean incomingLetter(Identity.Letter m){
+        if(!book.remember(m.serial))return false;
+        Book.User u=book.get(m.from);if(u.state==Book.BLOCKED)return true;
+        if(m.kind==Identity.ASK){
+            if(u.state==Book.NONE||u.state==Book.SENT){
+                if(u.state==Book.NONE&&!book.users.containsKey(u.card.id)&&book.users.size()>=160)return true;
+                u.state=Book.REQUEST;u.touched=m.at;book.users.put(u.card.id,u);
+                toast("طلب تواصل من ‎@"+u.card.user);refreshList();
+            }return true;
+        }
+        if(m.kind==Identity.ALLOW&&(u.state==Book.SENT||u.state==Book.REQUEST)){
+            u.state=Book.FRIEND;u.touched=m.at;toast("تم قبول التواصل مع ‎@"+u.card.user);refreshList();return true;
+        }
+        if(u.state!=Book.FRIEND)return true;
+        if(m.kind==Identity.TEXT){
+            if(Identity.bytes(m.body).length>1800||m.body.trim().isEmpty())return true;
+            u.line(false,m.body,m.at);
+            if(page==CHAT&&target==u)messages();else{u.unread++;toast("رسالة من ‎@"+u.card.user);refreshList();}
+        }else if(Envelope.now()-m.at<=65&&m.at<=Envelope.now()+30){
+            int delim=m.body.indexOf('|');if(delim!=16)return true;
+            String id=m.body.substring(0,16),payload=m.body.substring(17);
+            if(m.kind==Identity.OFFER&&page!=CALL&&job==null&&payload.startsWith("v=0")){
+                target=u;callId=id;offer=payload;ringing=true;callText="مكالمة واردة";page=CALL;alert="";render();
+                ui.postDelayed(()->{if(page==CALL&&ringing&&callId.equals(id))hang("مكالمة فائتة.",false);},45000);
+            }else if(page==CALL&&target==u&&callId.equals(id)){
+                if(m.kind==Identity.END)hang("انتهت المكالمة.",false);
+                else if(m.kind==Identity.ANSWER&&voice!=null&&!joined&&offer.isEmpty())voice.accept(payload,false);
+            }
+        }
+        return true;
+    }
+    void refreshList(){if(page==HOME||page==FRIENDS)render();else if(page==SEARCH)updateMatches();}
+    void transmit(Book.User u,int kind,String payload,Runnable ok){
+        boolean control=kind>=Identity.OFFER;
+        if(!control&&sending)return;
+        if(kind<Identity.OFFER && !book.users.containsKey(u.card.id)&&book.users.size()>=160){
+            tell("امتلأ دفتر التواصل. احذف جهات غير مستخدمة أولاً.");return;
+        }
+        InetAddress ip=nearby.get(u.card.id);
+        if(ip==null&&!book.network){
+            if(!control)askNetwork(()->transmit(u,kind,payload,ok));else if(page==CALL)hang("لا يوجد مسار للاتصال.",false);
+            return;
+        }
+        if(!control){sending=true;tell("جارٍ الإرسال…");}
+        Identity.Card me=book.me;Identity keys=book.identity;Identity.Card dest=u.card;
+        pool.execute(()->{
+            try{
+                String packet=keys.send(me,dest,kind,payload,Envelope.now());
+                if(ip!=null)Beacon.send(packet,ip);else relay.deliver(dest,packet);
+                ui.post(()->{if(isDestroyed())return;if(!control){sending=false;if(feedback!=null)tell("");}ok.run();});
+            }catch(Exception e){
+                ui.post(()->{
+                    if(isDestroyed())return;
+                    String message=ip!=null?"تعذّر الربط المحلي. أعد البحث على الهاتفين.":error(e);
+                    if(ip!=null)nearby.remove(dest.id);
+                    if(!control){sending=false;tell(message);}
+                    else if(page==CALL&&kind!=Identity.END)hang(message,false);
+                });
+            }
+        });
+    }
+    String transferCode;
+    void backup(){
+        transferCode=Envelope.generate();
+        LinearLayout content=column();pad(content,20,14);
+        add(content,label("اكتب رمز الاسترجاع واحتفظ به بعيداً عن الملف.",16,FG,true),0);
+        TextView secret=label(Envelope.display(transferCode),19,MINT,true);secret.setTypeface(Typeface.MONOSPACE);secret.setTextDirection(View.TEXT_DIRECTION_LTR);secret.setGravity(Gravity.CENTER);add(content,secret,13);
+        add(content,label("النسخة تنقل الهوية والأصدقاء وقائمة الحظر فقط. من يملك الملف والرمز يستطيع استخدام حسابك. لا تشاركهما.",14,MUTED,false),14);
+        ScrollView wrap=new ScrollView(this);wrap.addView(content);
+        show(new AlertDialog.Builder(this).setTitle("رمز استرجاع خاص").setView(wrap).setPositiveButton("دوّنت الرمز، حفظ الملف",(d,i)->{
+            try{startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE,"Mawja-"+book.me.user+".mwa"),81);}
+            catch(Exception e){transferCode=null;toast("تعذّر فتح مدير الملفات.");}
+        }).setNegativeButton("إلغاء",(d,i)->transferCode=null).setOnCancelListener(d->transferCode=null).create());
+    }
+    void restoreFile(){
+        if(book.me!=null||busy)return;
+        try{startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),82);}
+        catch(Exception e){toast("تعذّر فتح مدير الملفات.");}
+    }
+    @Override protected void onActivityResult(int id,int result,Intent data){
+        super.onActivityResult(id,result,data);
+        if(result!=RESULT_OK||data==null||data.getData()==null){transferCode=null;return;}
+        android.net.Uri uri=data.getData();
+        if(!"content".equals(uri.getScheme())){toast("اختر الملف من مدير الملفات.");return;}
+        if(id==81&&transferCode!=null&&book.me!=null){
+            String code=transferCode;transferCode=null;
+            try{
+                JSONObject backup=new JSONObject().put("private",book.identity.save()).put("card",book.me.token);
+                JSONArray list=new JSONArray();
+                for(Book.User u:book.users.values())if(u.state==Book.FRIEND||u.state==Book.BLOCKED)
+                    list.put(new JSONObject().put("card",u.card.token).put("state",u.state));
+                String json=backup.put("contacts",list).toString();
+                pool.execute(()->{
+                    try(java.io.OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
+                        out.write(Recovery.pack(json,code));out.flush();
+                    }catch(Exception e){ui.post(()->toast("تعذّر حفظ النسخة."));return;}
+                    ui.post(()->toast("حُفظت النسخة المشفّرة. احتفظ بالرمز منفصلاً."));
+                });
+            }catch(Exception e){toast("تعذّر إنشاء النسخة.");}
+        }else if(id==82&&book.me==null){
+            LinearLayout body=column();pad(body,18,14);EditText e=field("XXXX XXXX …","",true,2,s->{});add(body,e,0);
+            add(body,label("استخدم الرمز الخاص بملفك، ولا تُدخل رمزاً أرسله شخص آخر.",14,MUTED,false),9);
+            show(new AlertDialog.Builder(this).setView(body).setTitle("استرجاع الحساب").setNegativeButton("إلغاء",null).setPositiveButton("استرجاع",(d,i)->{
+                if(book.me!=null||busy)return;busy=true;String code=e.getText().toString();
+                pool.execute(()->{
+                    try(java.io.InputStream in=getContentResolver().openInputStream(uri)){
+                        JSONObject o=new JSONObject(Recovery.open(Recovery.read(in),code));
+                        Identity pair=Identity.load(o.getString("private"));Identity.Card old=new Identity.Card(o.getString("card"));
+                        Identity.Card me=pair.profile(old.name,old.user,old.icon,0);
+                        if(!old.id.equals(me.id))throw new java.io.IOException();
+                        JSONArray entries=o.getJSONArray("contacts");List<Book.User> saved=new ArrayList<>();
+                        if(entries.length()>200)throw new java.io.IOException();
+                        for(int k=0;k<entries.length();k++){
+                            JSONObject entry=entries.getJSONObject(k);
+                            Book.User u=new Book.User(new Identity.Card(entry.getString("card")));u.state=entry.getInt("state");
+                            if(u.state==Book.FRIEND||u.state==Book.BLOCKED)saved.add(u);
+                        }
+                        ui.post(()->{
+                            busy=false;if(isDestroyed()||book.me!=null)return;
+                            book.identity=pair;book.me=me;book.cursor=Envelope.now();
+                            for(Book.User u:saved)book.users.put(u.card.id,u);
+                            book.save();page=HOME;alert="عادت هويتك. الظهور والإنترنت متوقفان حتى تختار تفعيلهما.";render();
+                        });
+                    }catch(Exception ex){ui.post(()->{busy=false;tell("لم تُفتح النسخة. راجع ملف الاسترجاع والرمز.");});}
+                });
+            }).create());
+        }
+    }
+    void placeCall(){
+        if(target==null||target.state!=Book.FRIEND)return;
+        if(!nearby.containsKey(target.card.id)&&!book.network){askNetwork(this::placeCall);return;}
+        confirm("اتصال صوتي","يجب أن يفتح الطرفان موجة. قد يرى الطرف الآخر عنوان شبكتك. تستعمل مكالمة الإنترنت خادم STUN من Google. قد تمنع بعض الشبكات الاتصال المباشر.","اتصال",()->{
+            callId=Identity.b64(Identity.random(12));offer="";ringing=false;callText="جارٍ إعداد الصوت…";page=CALL;alert="";render();mic();
+        });
+    }
+    void mic(){
+        if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},42);return;
+        }
+        beginVoice();
     }
     @Override public void onRequestPermissionsResult(int id,String[] p,int[] r){
         super.onRequestPermissionsResult(id,p,r);
-        if(id==17&&tab==RECEIVE&&route==AUDIO){
-            if(r.length>0&&r[0]==PackageManager.PERMISSION_GRANTED)listen();
-            else toast("استقبال النغمات يحتاج إذن الميكروفون. بقية الخيارات تعمل بدونه.");
-        }
+        if(id==42&&page==CALL){if(r.length>0&&r[0]==PackageManager.PERMISSION_GRANTED)beginVoice();else hang("تحتاج المكالمة إلى إذن الميكروفون.",true);}
     }
-    void wifiReceive(){
-        new Thread(()->{
-            try{
-                List<InetAddress> list=Lan.addresses();
-                runOnUiThread(()->{
-                    if(isFinishing()||isDestroyed()||job!=null||route!=WIFI||tab!=RECEIVE)return;
-                    if(list.isEmpty()){toast("اتصل بشبكة Wi-Fi أو شغّل نقطة اتصال ثم أعد المحاولة.");return;}
-                    if(list.size()==1){waitOn(list.get(0));return;}
-                    String[] labels=new String[list.size()];
-                    for(int i=0;i<labels.length;i++)labels[i]=list.get(i).getHostAddress();
-                    show(new AlertDialog.Builder(this).setTitle("اختر عنوان شبكة Wi-Fi").setItems(labels,(d,i)->waitOn(list.get(i))).create());
-                });
-            }catch(Exception e){runOnUiThread(()->toast("تعذّر قراءة عنوان الشبكة."));}
-        }).start();
-    }
-    void waitOn(InetAddress a){
-        launch("بانتظار رسالة على\n‎"+a.getHostAddress()+"‎",j->{
-            byte[] b=j.lan.receive(a,vault::store);j.end("",b);
-        });
-    }
-    void finishReceive(byte[] b){
-        tab=BOX;resend=null;
-        if(b==null)notice="حُفظ الجزء. استورد جزءاً مختلفاً من نفس المجموعة.";
-        else{
-            try{Envelope.open(vault.code(),b);notice="وصلت الرسالة وفُتحت بمفتاح الغرفة.";}
-            catch(Exception e){notice="وصلت رسالة مغلقة. يمكنك تمريرها أو تغيير المفتاح.";}
-        }
-        render();
-    }
-    interface Operation{void run(Job j)throws Exception;}
-    void launch(String msg,Operation task){
-        if(job!=null)return;notice="";
-        Job j=new Job();j.msg=msg;job=j;root.setKeepScreenOn(true);render();
-        new Thread(()->{
-            try{task.run(j);}catch(Exception e){
-                j.end(route==AUDIO?"تعذّر استخدام الصوت. تأكد من الإذن وتوفّر الميكروفون.":"تعذّر النقل. راجع العنوان، واتصال الهاتفين، ووقت الاستقبال.",null);
-            }
-        }).start();
-    }
-    void cancel(){
-        Job j=job;if(j==null)return;job=null;root.setKeepScreenOn(false);
-        new Thread(j.lan::close).start();notice="توقّف النقل.";render();
-    }
-    final class Job implements Acoustic.Session{
-        final Lan lan=new Lan();String msg;
-        public boolean active(){return job==this;}
-        public void status(String s){runOnUiThread(()->{if(active()){msg=s;status.setText(s);}});}
-        void end(String text,byte[] result){
-            lan.close();
-            runOnUiThread(()->{
-                if(!active())return;job=null;root.setKeepScreenOn(false);
-                if(result!=null)finishReceive(result);else{notice=text;render();}
+    void beginVoice(){
+        if(voice!=null||page!=CALL)return;
+        final String session=callId;ringing=false;muted=loud=joined=false;
+        try{
+            previousAudio=audio.getMode();previousSpeaker=audio.isSpeakerphoneOn();changedAudio=true;
+            audio.setMode(AudioManager.MODE_IN_COMMUNICATION);audio.setSpeakerphoneOn(false);
+            callText="جارٍ إعداد الاتصال…";root.setKeepScreenOn(true);render();
+            voice=new Voice(new Voice.Callback(){
+                boolean live(){return page==CALL&&session.equals(callId)&&voice!=null;}
+                public void description(boolean start,String desc){
+                    if(!live())return;
+                    transmit(target,start?Identity.OFFER:Identity.ANSWER,session+"|"+desc,()->{
+                        if(live()&&!joined){callText=start?"بانتظار الرد…":"جارٍ الربط…";render();}
+                    });
+                }
+                public void state(String s){if(live()){callText=s;joined=false;render();}}
+                public void connected(){if(live()){joined=true;callText="متصل";connectedTime=SystemClock.elapsedRealtime();render();}}
+                public void fail(){if(live())hang("تعذّر الاتصال المباشر. حاول من شبكة أخرى.",true);}
             });
-        }
+            voice.begin(getApplicationContext(),!nearby.containsKey(target.card.id),offer.isEmpty()?null:offer);
+            ui.postDelayed(()->{if(session.equals(callId)&&page==CALL&&!joined)hang("انتهت مهلة الاتصال.",true);},65000);
+        }catch(Throwable e){hang("تعذّر تشغيل مكوّن الصوت على هذا الجهاز.",true);}
     }
-    final class Wave extends View{
-        final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
-        Wave(Context c){super(c);setMinimumHeight(px(82));}
-        @Override protected void onDraw(Canvas c){
-            float w=getWidth(),h=getHeight(),mid=h*.5f;
-            paint.setStrokeCap(Paint.Cap.ROUND);
-            int n=Math.max(22,(int)(w/px(4)));
-            paint.setStrokeWidth(Math.max(2f,w/n*.55f));
-            for(int i=0;i<n;i++){
-                double x=(i+.5)/n;
-                double mod=job==null?0:SystemClock.uptimeMillis()*.004;
-                double burst=Math.pow(Math.sin(Math.PI*x),1.2)*(.42+.58*Math.cos(9*x+mod)*Math.cos(9*x+mod));
-                float y=(float)(h*(.024+.37*burst*(.7+.3*Math.cos(51*x-mod))));
-                paint.setColor(i<n*.54?MINT:BLUE);paint.setAlpha((int)(100+155*Math.sin(Math.PI*x)));
-                c.drawLine((float)(x*w),mid-y,(float)(x*w),mid+y,paint);
-            }
-            if(job!=null)postInvalidateDelayed(55);
+    void callPage(){
+        LinearLayout center=column();center.setGravity(Gravity.CENTER);pad(center,12,24);center.setBackground(shape(PANEL,26,LINE));
+        center.addView(symbol(target.card.icon,MINT),fixed(105,105));
+        TextView name=label(target.card.name,25,FG,true);name.setGravity(Gravity.CENTER);add(center,name,14);
+        TextView state=label(callText,17,MINT,true);state.setGravity(Gravity.CENTER);add(center,state,10);
+        if(joined){Chronometer clock=new Chronometer(this);clock.setBase(connectedTime);clock.setGravity(Gravity.CENTER);clock.setTextColor(FG);clock.setTextSize(18);clock.start();add(center,clock,4);}
+        add(center,new Wave(this),12);add(body,center,15);
+        if(ringing){
+            chip(body,"عند الرد سيُشغّل الميكروفون وقد يرى الطرف الآخر عنوان شبكتك.",MUTED,13);
+            add(body,primary("ردّ على المكالمة",this::mic),16);
+        }else{
+            LinearLayout options=row();
+            options.addView(soft(muted?"تشغيل الميكروفون":"كتم الصوت",()->{if(voice!=null){muted=!muted;voice.mute(muted);render();}}),share(52));
+            options.addView(soft(loud?"سماعة الأذن":"مكبّر الصوت",()->{if(voice!=null){loud=!loud;audio.setSpeakerphoneOn(loud);render();}}),share(52));
+            add(body,options,13);
         }
+        add(body,button(ringing?"رفض":"إنهاء المكالمة",0xff592434,0xffffced4,()->hang("انتهت المكالمة.",true)),14);
+    }
+    void hang(String msg,boolean notify){
+        String id=callId;Book.User u=target;callId="";ringing=false;joined=false;root.setKeepScreenOn(false);
+        Voice v=voice;voice=null;if(v!=null)try{v.close();}catch(Throwable ignored){}
+        if(changedAudio){audio.setSpeakerphoneOn(previousSpeaker);audio.setMode(previousAudio);changedAudio=false;}
+        page=CHAT;alert=msg;info="";
+        if(notify&&u!=null&&!id.isEmpty()&&(book.network||nearby.containsKey(u.card.id)))transmit(u,Identity.END,id+"|",()->{});
+        render();
     }
 }
