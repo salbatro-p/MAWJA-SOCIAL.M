@@ -1,0 +1,40 @@
+name: "خلل في التطبيق · Bug"
+description: "وثّق مشكلة قابلة للتكرار باستخدام بيانات تجريبية فقط."
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: "للثغرات اتبع SECURITY.md. لا تُرفق بيانات شخصية أو بطاقات أو رموز استرجاع."
+  - type: input
+    id: environment
+    attributes:
+      label: "نسخة موجة وإصدار Android ونوع الجهاز"
+      placeholder: "2.0 · Android 11 · physical phone"
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: "المسار"
+      options:
+        - "الحساب والاسترجاع"
+        - "البحث والطلبات"
+        - "الدردشة"
+        - "المكالمات"
+        - "النغمات أو الجسر"
+        - "الواجهة وسهولة الوصول"
+        - "البناء والتثبيت"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: "خطوات التكرار ونوع الشبكة وعدد المحاولات"
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: "النتيجة المتوقعة وما حدث فعلاً"
+    validations:
+      required: true

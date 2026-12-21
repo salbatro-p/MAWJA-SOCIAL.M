@@ -14,6 +14,8 @@
 | Device probe and WebRTC lab | Compiled | Device executable and isolated lab APK built. No new device run |
 | Host TCP loop | Skipped | No suitable private IPv4 interface on the build host |
 
+[Raw clean-build log](2.0/evidence/import-2026-12-21.txt) · [Source snapshot](https://github.com/salbatro-p/MAWJA-SOCIAL.M/tree/eac32a78740c9c8051c155347dc8682a31baefe3)
+
 Validated on Linux with JDK 21, Platform 35 and Build Tools 35.0.0. The existing Java 8 source level and deprecated APIs produce compiler warnings. The local development APK uses a new test signer. Re-run with `make baseline` at the unchanged 2.0 baseline.
 
 ## Earlier evidence

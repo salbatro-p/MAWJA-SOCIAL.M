@@ -1,0 +1,70 @@
+python3 scripts/audit.py
+Local Markdown paths checked
+bash scripts/test.sh
+Envelope: UTF-8, nonce, expiry, wrong key, tampering with recomputed CRC passed
+Bridge: all 6144 two-of-three reconstructions passed, duplicates and mixed sets rejected
+RS: 1000 randomized blocks with up to 8 bad bytes passed
+LAN: no private interface, socket test skipped
+16-FSK: clean 4/4, simulated noise + two echoes + sampling drift 24/24
+Noise-only recording: no frame accepted
+bash scripts/test-social.sh
+build/json.jar: OK
+Note: app/src/main/java/org/mawja/offline/Relay.java uses or overrides a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+PASS registration, device key reload, Arabic normalization, signature, expiry, invalid profile rejection
+PASS identity recovery, wrong recovery key and tampered archive rejection
+PASS emulated temporary directory, duplicate names separated by key, deduplication, stale filtering
+PASS encrypted invitation, approval, message round trip, nonce variation, wrong recipient, tampering and stale rejection
+PASS 64 simulated signaling payloads under transport cap. No public messages sent.
+bash scripts/build.sh
+third_party/webrtc-150.7871.10.aar: OK
+warning: [options] source value 8 is obsolete and will be removed in a future release
+warning: [options] target value 8 is obsolete and will be removed in a future release
+warning: [options] To suppress warnings about obsolete options, use -Xlint:-options.
+Note: Some input files use or override a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+3 warnings
+Generating 3,072 bit RSA key pair and self-signed certificate (SHA384withRSA) with a validity of 3,600 days
+	for: CN=Mawja Local Test
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): true
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v4 scheme (APK Signature Scheme v4): false
+Verified for SourceStamp: false
+Number of signers: 1
+bash scripts/check-device.sh --build-only
+warning: [options] source value 8 is obsolete and will be removed in a future release
+warning: [options] target value 8 is obsolete and will be removed in a future release
+warning: [options] To suppress warnings about obsolete options, use -Xlint:-options.
+3 warnings
+bash scripts/build-lab.sh
+third_party/webrtc-150.7871.10.aar: OK
+third_party/webrtc-150.7871.10.aar: OK
+warning: [options] source value 8 is obsolete and will be removed in a future release
+warning: [options] target value 8 is obsolete and will be removed in a future release
+warning: [options] To suppress warnings about obsolete options, use -Xlint:-options.
+Note: Some input files use or override a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+3 warnings
+Generating 3,072 bit RSA key pair and self-signed certificate (SHA384withRSA) with a validity of 3,600 days
+	for: CN=Mawja Local Test
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): true
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v4 scheme (APK Signature Scheme v4): false
+Verified for SourceStamp: false
+Number of signers: 1
+python3 scripts/restore.py
+third_party/webrtc-150.7871.10.aar: OK
+build/originals/Mawja.apk  SHA-256 OK
+build/originals/Mawja-Source.zip  SHA-256 OK
+build/originals/Mawja-2.0.apk  SHA-256 OK
+build/originals/Mawja-2.0-Source.zip  SHA-256 OK
+python3 scripts/baseline.py
+Mawja.apk  original certificate and v2/v3 signatures OK
+Mawja-2.0.apk  original certificate and v2/v3 signatures OK
+All 14 Android payload entries match the archived 2.0 APK

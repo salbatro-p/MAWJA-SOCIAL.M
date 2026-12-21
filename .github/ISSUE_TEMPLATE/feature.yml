@@ -1,0 +1,23 @@
+name: "اقتراح تحسين · Feature"
+description: "اشرح الحاجة، تجربة الاستخدام، وكيف نقيس نجاح التغيير."
+title: "[Feature] "
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: "ما الصعوبة التي يواجهها المستخدم؟"
+    validations:
+      required: true
+  - type: textarea
+    id: approach
+    attributes:
+      label: "كيف سيعمل التحسين، بما في ذلك عند انقطاع الإنترنت؟"
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: "كيف نتحقق من النجاح؟"
+      description: "اذكر أي تكلفة أو صلاحيات أو بيانات جديدة وخطوات اختبارها."
+    validations:
+      required: true
